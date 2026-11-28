@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isValidIssueId, parseDecisionMap, validateDecisionBody } from "@/lib/decisions";
-import { buildPlan, isValidPlanId, newPlanId, parsePlan, type Plan } from "@/lib/plan";
+import { MAX_CARD_TITLE, buildPlan, isValidPlanId, newPlanId, parsePlan, type Plan } from "@/lib/plan";
 import type { Issue } from "@/lib/parser";
 import { ValidationError } from "@/lib/validation";
 
@@ -226,5 +226,37 @@ describe("parsePlan", () => {
     expect(parsePlan(JSON.stringify({ ...base, createdAt: "x" }))).toBeNull();
     expect(parsePlan("{oops")).toBeNull();
     expect(parsePlan("[]")).toBeNull();
+  });
+});
+
+describe("buildPlan card title cap (R4 M1)", () => {
+  const build = (title: string, category: "phase" | "urgent", phase?: string) =>
+    buildPlan({
+      slug: "doc",
+      board: "bd",
+      issues: [issue("long", { title })],
+      planId: "plan-00000000-0000000000000000",
+      now: NOW,
+      decisions: { long: category === "phase" ? { category, phase: phase!, decidedAt: T } : { category, decidedAt: T } },
+    }).items[0]!;
+
+  it("keeps cardTitle within MAX_CARD_TITLE for a 2000-char heading, with an ellipsis", () => {
+    const urgent = build("x".repeat(2000), "urgent");
+    expect(Array.from(urgent.cardTitle).length).toBe(MAX_CARD_TITLE);
+    expect(urgent.cardTitle.endsWith("\u2026")).toBe(true);
+    expect(urgent.issueTitle).toBe("x".repeat(2000)); // the full title stays in issueTitle
+  });
+
+  it("counts the [phase] prefix and cuts on code points, not UTF-16 units", () => {
+    const phase = "P".repeat(80);
+    const item = build("\u{1F600}".repeat(2000), "phase", phase);
+    expect(Array.from(item.cardTitle).length).toBeLessThanOrEqual(MAX_CARD_TITLE);
+    expect(item.cardTitle.startsWith(`[${phase}] `)).toBe(true);
+    expect(item.cardTitle).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/); // no lone surrogate
+  });
+
+  it("leaves titles at or under the cap untouched", () => {
+    expect(build("y".repeat(MAX_CARD_TITLE), "urgent").cardTitle).toBe("y".repeat(MAX_CARD_TITLE));
+    expect(build("Short", "phase", "P1").cardTitle).toBe("[P1] Short");
   });
 });

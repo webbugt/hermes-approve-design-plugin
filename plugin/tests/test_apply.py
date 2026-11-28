@@ -218,3 +218,28 @@ def test_lock_file_is_a_dotfile_the_app_does_not_list(data_dir):
     names = sorted(p.name for p in (data_dir / "plans").iterdir())
     assert [n for n in names if not n.startswith(".")] == [f"{PLAN_ID}.json"]
     assert not any(n.endswith(".tmp") for n in names)
+
+
+def test_plan_with_a_2000_char_heading_applies_with_a_capped_title(data_dir):
+    """R4 M1: one over-long cardTitle must not block the whole plan."""
+    long_item = item("very-long-heading", "urgent")
+    long_item["issueTitle"] = long_item["cardTitle"] = "H" * 2000
+    write_plan_file(data_dir, make_plan([long_item, item("normal-issue", "urgent")]))
+    ex = FakeExecutor()
+    res = run(data_dir, ex)
+    assert res["status"] == "applied", res
+    assert ex.subcommands() == ["create", "create"]
+    title = ex.calls[0][-1]
+    assert len(title) == ka.MAX_TITLE and title.endswith("\u2026") and title.startswith("H" * 10)
+    assert ex.calls[1][-1] == "Title of normal-issue"
+
+
+def test_long_title_still_rejects_control_characters_and_empty(data_dir):
+    for bad in ("H" * 2000 + "\x07", "line\nbreak", "   "):
+        bad_item = item("bad", "urgent")
+        bad_item["cardTitle"] = bad
+        write_plan_file(data_dir, make_plan([bad_item]))
+        ex = FakeExecutor()
+        with pytest.raises(ka.PlanError, match="cardTitle"):
+            run(data_dir, ex)
+        assert ex.calls == []

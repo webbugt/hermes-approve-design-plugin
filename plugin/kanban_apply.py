@@ -85,6 +85,18 @@ def _one_line(value: Any, what: str, limit: int) -> str:
     return text
 
 
+def card_title(value: Any, what: str = "cardTitle") -> str:
+    """A card title that fits MAX_TITLE. An over-long title is cut with an
+    ellipsis instead of rejected, so one long heading cannot block the whole
+    plan (also covers plans stored before the app capped titles). The empty
+    and control-character checks still apply."""
+    # Validate the WHOLE title first: cutting must not hide a control character.
+    text = _one_line(value, what, max(MAX_TITLE, len(value) if isinstance(value, str) else 0))
+    if len(text) > MAX_TITLE:
+        text = text[: MAX_TITLE - 1].rstrip() + "\u2026"
+    return text
+
+
 def priority_arg(label: Any) -> str:
     """`--priority=<int>` as ONE argv element (also safe for negative numbers)."""
     if label not in PRIORITY_VALUES:
@@ -183,7 +195,7 @@ def validate_item(slug: str, item: Any) -> dict:
         if label not in PRIORITY_LABELS:
             raise PlanError(f"{issue_id}: invalid priority")
     if action == "create":
-        _one_line(item.get("cardTitle"), f"{issue_id}: cardTitle", MAX_TITLE)
+        card_title(item.get("cardTitle"), f"{issue_id}: cardTitle")
         key = _need(KEY_RE, item.get("idempotencyKey"), f"{issue_id}: idempotency key")
         if key != f"design-{slug}-{issue_id}":
             raise PlanError(f"{issue_id}: idempotency key does not match design-<slug>-<issueId>")
@@ -338,7 +350,7 @@ def _apply_item(plan: dict, item: dict, executor: Executor, now: Callable[[], st
             with tempfile.TemporaryDirectory(prefix="hadp-body-") as tmp:
                 body_path = Path(tmp) / "body.md"
                 body_path.write_text(card_body(slug, item), encoding="utf-8")
-                argv = build_create_argv(board, item["cardTitle"], item["priority"], item["idempotencyKey"], str(body_path))
+                argv = build_create_argv(board, card_title(item["cardTitle"]), item["priority"], item["idempotencyKey"], str(body_path))
                 res = run("create", argv)
             card_id = parse_created_id(res.stdout) if res is not None and res.returncode == 0 else None
             if res is not None and res.returncode == 0 and card_id is None:

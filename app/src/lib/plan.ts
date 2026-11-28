@@ -94,6 +94,16 @@ export interface BuildPlanInput {
   now: Date;
 }
 
+/** The plugin caps a card title at this many characters (plugin/kanban_apply.py MAX_TITLE); keep the two equal. */
+export const MAX_CARD_TITLE = 300;
+
+/** Cap `title` at `max` code points (the plugin counts code points), ending in an ellipsis when cut. */
+export function capTitle(title: string, max: number = MAX_CARD_TITLE): string {
+  const chars = Array.from(title);
+  if (chars.length <= max) return title;
+  return chars.slice(0, max - 1).join("").trimEnd() + "\u2026";
+}
+
 export function buildPlan(input: BuildPlanInput): Plan {
   const items: PlanItem[] = [];
   const remaining: string[] = [];
@@ -112,7 +122,7 @@ export function buildPlan(input: BuildPlanInput): Plan {
       category: decision.category,
       decidedAt: decision.decidedAt,
       action: actionFor(decision.category, issue.card),
-      cardTitle: decision.category === "phase" ? `[${decision.phase}] ${issue.title}` : issue.title,
+      cardTitle: capTitle(decision.category === "phase" ? `[${decision.phase}] ${issue.title}` : issue.title),
       priority: priorityFor(decision.category),
       idempotencyKey: `design-${input.slug}-${issue.id}`,
     };
