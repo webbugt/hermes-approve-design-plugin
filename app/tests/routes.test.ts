@@ -3,12 +3,23 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { GET as healthGET } from "@/app/api/health/route";
-import { POST as publishPOST } from "@/app/api/publish/route";
+import { POST as rawPublishPOST } from "@/app/api/publish/route";
 import { GET as listGET } from "@/app/api/docs/route";
 import { GET as docGET } from "@/app/api/docs/[slug]/route";
 import { listDocuments, readDocument, saveDocument } from "@/lib/storage";
 
 let dir: string;
+
+// Every publish started by a test is tracked so afterEach can wait for it: a publish
+// still running when DATA_DIR changes would write into the next test's directory.
+const inflight = new Set<Promise<unknown>>();
+function publishPOST(req: Request): Promise<Response> {
+  const p = rawPublishPOST(req);
+  inflight.add(p);
+  const done = (): void => void inflight.delete(p);
+  p.then(done, done);
+  return p;
+}
 const prevDataDir = process.env.DATA_DIR;
 const prevBase = process.env.APP_BASE_URL;
 
@@ -19,12 +30,13 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  await Promise.allSettled([...inflight]); // drain before DATA_DIR is removed/changed
   await fs.rm(dir, { recursive: true, force: true });
   if (prevDataDir === undefined) delete process.env.DATA_DIR;
   else process.env.DATA_DIR = prevDataDir;
   if (prevBase === undefined) delete process.env.APP_BASE_URL;
   else process.env.APP_BASE_URL = prevBase;
-});
+}, 60_000);
 
 function post(body: unknown, raw = false): Request {
   return new Request("http://127.0.0.1:3100/api/publish", {
@@ -72,7 +84,7 @@ describe("POST /api/publish", () => {
   it("handles concurrent publishes of one slug without losing versions", async () => {
     await Promise.all(Array.from({ length: 8 }, () => publishPOST(post({ slug: "race", markdown: md }))));
     expect((await readDocument("race"))!.meta.versionCount).toBe(8);
-  });
+  }, 30_000); // 8 cold worker threads, two at a time: slow on a loaded host
 
   const bad: Array<[string, unknown, boolean?]> = [
     ["bad slug uppercase", { slug: "Bad", markdown: md }],
@@ -171,12 +183,21 @@ describe("POST /api/publish", () => {
   });
 
   it("never writes outside DATA_DIR for traversal attempts", async () => {
-    const parent = path.dirname(dir);
-    const before = await fs.readdir(parent);
-    for (const slug of ["../x", "..%2fx", "....//x", "/etc/x"]) {
-      expect((await publishPOST(post({ slug, markdown: md }))).status).toBe(400);
+    // DATA_DIR sits in a private parent so the snapshot cannot race with other test
+    // processes creating/removing directories in the shared tmp dir.
+    const parent = await fs.mkdtemp(path.join(process.env.TMPDIR || os.tmpdir(), "hadp-parent-"));
+    try {
+      process.env.DATA_DIR = path.join(parent, "data");
+      await fs.mkdir(process.env.DATA_DIR);
+      const before = await fs.readdir(parent);
+      for (const slug of ["../x", "..%2fx", "....//x", "/etc/x"]) {
+        expect((await publishPOST(post({ slug, markdown: md }))).status).toBe(400);
+      }
+      expect(await fs.readdir(parent)).toEqual(before);
+      expect(await fs.readdir(process.env.DATA_DIR)).toEqual([]);
+    } finally {
+      await fs.rm(parent, { recursive: true, force: true });
     }
-    expect(await fs.readdir(parent)).toEqual(before);
   });
 });
 
