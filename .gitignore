@@ -1,0 +1,12 @@
+node_modules/
+.next/
+out/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+data/
+.env
+.env.local
+__pycache__/
+*.pyc
+.pytest_cache/
