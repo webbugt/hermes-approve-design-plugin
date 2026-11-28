@@ -1,4 +1,3 @@
-import { parseDocument } from "@/lib/parser";
 import { readDocument } from "@/lib/storage";
 import { isValidSlug } from "@/lib/validation";
 
@@ -8,10 +7,12 @@ export async function GET(_req: Request, ctx: { params: Promise<{ slug: string }
   const { slug } = await ctx.params;
   if (!isValidSlug(slug)) return Response.json({ error: "invalid slug" }, { status: 400 });
 
+  // Issues were sanitised once at publish and stored; reads never parse Markdown.
   const doc = await readDocument(slug);
   if (!doc) return Response.json({ error: "not found" }, { status: 404 });
 
-  const parsed = parseDocument(doc.markdown);
+  const { issueCount, ...meta } = doc.meta;
+  void issueCount;
   // decisions are not implemented yet (later card); always empty for now.
-  return Response.json({ ...doc.meta, markdown: doc.markdown, issues: parsed.issues, decisions: {} });
+  return Response.json({ ...meta, markdown: doc.markdown, issues: doc.issues, decisions: {} });
 }

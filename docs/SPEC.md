@@ -31,7 +31,8 @@ Agents publish a Markdown design document as an HTML page. The user walks the is
 
 ## 5. Data model (files under DATA_DIR)
 - `docs/<slug>.md`: source Markdown (as published, front matter kept).
-- `docs/<slug>.meta.json`: title, slug, board, publishedAt, updatedAt, versionCount.
+- `docs/<slug>.meta.json`: title, slug, board, publishedAt, updatedAt, versionCount, issueCount.
+- `docs/<slug>.issues.json`: sanitised issues (id, title, text, html, card?, screenshots), computed once at publish inside a time-bounded worker thread; reads never parse Markdown.
 - `decisions/<slug>.json`: map issueId -> { category, phase?, note?, decidedAt }.
 - `plans/<planId>.json`: { planId, slug, createdAt, status: pending_apply|applied|failed, items: [...], remaining: [issueId...] }.
 - `uploads/<file>`: uploaded screenshots (Phase 1 may accept only URL links; upload is optional).

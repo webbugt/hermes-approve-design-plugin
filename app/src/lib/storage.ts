@@ -1,10 +1,18 @@
 /**
  * SPEC section 5 file storage under DATA_DIR (default ./data).
- * This card implements docs/<slug>.md and docs/<slug>.meta.json only.
+ * This card implements docs/<slug>.md, docs/<slug>.meta.json and
+ * docs/<slug>.issues.json.
+ *
+ * The sanitised issues are computed ONCE, at publish, and stored next to the
+ * Markdown. Reads never parse Markdown: the list route uses `meta.issueCount`
+ * and the document route returns the stored issues. Write order is issues,
+ * markdown, meta (the meta file is the commit marker); every file is written
+ * atomically (tmp + rename), and reads take the same per-slug lock as writes.
  */
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import type { Issue } from "./parser";
 import { ValidationError, assertValidSlug, isValidSlug } from "./validation";
 
 export interface DocMeta {
@@ -14,6 +22,8 @@ export interface DocMeta {
   publishedAt: string;
   updatedAt: string;
   versionCount: number;
+  /** Number of issues, persisted at publish so listing never parses Markdown. */
+  issueCount: number;
 }
 
 export function dataDir(): string {
@@ -30,9 +40,13 @@ function safePath(sub: string, file: string): string {
   return full;
 }
 
-function docPaths(slug: string): { md: string; meta: string } {
+function docPaths(slug: string): { md: string; meta: string; issues: string } {
   const s = assertValidSlug(slug);
-  return { md: safePath("docs", `${s}.md`), meta: safePath("docs", `${s}.meta.json`) };
+  return {
+    md: safePath("docs", `${s}.md`),
+    meta: safePath("docs", `${s}.meta.json`),
+    issues: safePath("docs", `${s}.issues.json`),
+  };
 }
 
 async function atomicWrite(file: string, content: string): Promise<void> {
@@ -74,11 +88,13 @@ export interface SaveInput {
   title: string;
   board: string;
   markdown: string;
+  /** Sanitised issues, computed once by the caller (never re-derived on read). */
+  issues: Issue[];
 }
 
 /** Create a document, or republish it (keeps publishedAt, bumps versionCount). */
 export function saveDocument(input: SaveInput): Promise<DocMeta> {
-  const { md, meta } = docPaths(input.slug);
+  const { md, meta, issues } = docPaths(input.slug);
   return withLock(input.slug, async () => {
     const now = new Date().toISOString();
     const existingRaw = await readIfExists(meta);
@@ -97,7 +113,9 @@ export function saveDocument(input: SaveInput): Promise<DocMeta> {
       publishedAt: typeof prev.publishedAt === "string" ? prev.publishedAt : now,
       updatedAt: now,
       versionCount: (typeof prev.versionCount === "number" ? prev.versionCount : 0) + 1,
+      issueCount: input.issues.length,
     };
+    await atomicWrite(issues, JSON.stringify(input.issues) + "\n");
     await atomicWrite(md, input.markdown);
     await atomicWrite(meta, JSON.stringify(next, null, 2) + "\n");
     return next;
@@ -123,16 +141,42 @@ function parseMeta(raw: string, expectedSlug?: string): DocMeta | null {
   if (typeof m.updatedAt !== "string" || Number.isNaN(Date.parse(m.updatedAt))) return null;
   const publishedAt = typeof m.publishedAt === "string" && !Number.isNaN(Date.parse(m.publishedAt)) ? m.publishedAt : m.updatedAt;
   const versionCount = typeof m.versionCount === "number" && Number.isFinite(m.versionCount) ? m.versionCount : 1;
-  return { title: m.title, slug: m.slug, board: m.board, publishedAt, updatedAt: m.updatedAt, versionCount };
+  // Metas without a persisted issue count predate it (no stored issues either): unusable.
+  if (typeof m.issueCount !== "number" || !Number.isInteger(m.issueCount) || m.issueCount < 0) return null;
+  return {
+    title: m.title,
+    slug: m.slug,
+    board: m.board,
+    publishedAt,
+    updatedAt: m.updatedAt,
+    versionCount,
+    issueCount: m.issueCount,
+  };
 }
 
-/** Null when the document is missing or its stored files are unusable. */
-export async function readDocument(slug: string): Promise<{ meta: DocMeta; markdown: string } | null> {
-  const { md, meta } = docPaths(slug);
-  const [metaRaw, markdown] = await Promise.all([readIfExists(meta), readIfExists(md)]);
-  if (metaRaw === null || markdown === null) return null;
-  const parsed = parseMeta(metaRaw, slug);
-  return parsed ? { meta: parsed, markdown } : null;
+function parseIssues(raw: string): Issue[] | null {
+  try {
+    const data: unknown = JSON.parse(raw);
+    return Array.isArray(data) && data.every((i) => i !== null && typeof i === "object") ? (data as Issue[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Null when the document is missing or its stored files are unusable. Returns
+ * the issues stored at publish time; Markdown is never parsed here.
+ */
+export async function readDocument(slug: string): Promise<{ meta: DocMeta; markdown: string; issues: Issue[] } | null> {
+  const { md, meta, issues } = docPaths(slug);
+  // Same lock as saveDocument, so a read never sees a half-published version.
+  return withLock(slug, async () => {
+    const [metaRaw, markdown, issuesRaw] = await Promise.all([readIfExists(meta), readIfExists(md), readIfExists(issues)]);
+    if (metaRaw === null || markdown === null || issuesRaw === null) return null;
+    const parsedMeta = parseMeta(metaRaw, slug);
+    const parsedIssues = parseIssues(issuesRaw);
+    return parsedMeta && parsedIssues ? { meta: parsedMeta, markdown, issues: parsedIssues } : null;
+  });
 }
 
 /** All document metas, newest update first. Unreadable entries are skipped. */

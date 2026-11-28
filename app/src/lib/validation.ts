@@ -34,12 +34,37 @@ export interface PublishInput {
   parsed: ParsedDocument;
 }
 
+/** Everything about a publish body that does not need the (expensive) Markdown parse. */
+export interface PreparedPublish {
+  slug: string;
+  markdown: string;
+  titleOverride?: string;
+  boardOverride?: string;
+}
+
 /**
- * Validate an untrusted publish body. Precedence for title and board:
- * request body, then front matter, then (title only) first H1, then slug / default board.
+ * Validate an untrusted publish body and parse its Markdown in-process
+ * (tests / tools). The publish route instead runs `prepublish`, the worker-bounded
+ * parse (sanitise-runner) and `finishPublish`. Precedence for title and board: request body, then front matter, then
+ * (title only) first H1, then slug / default board.
  * The request slug is authoritative; a `slug:` in front matter is ignored.
  */
 export function validatePublishBody(body: unknown): PublishInput {
+  const pre = prepublish(body);
+  return finishPublish(pre, parseMarkdown(pre.markdown));
+}
+
+function parseMarkdown(markdown: string): ParsedDocument {
+  try {
+    return parseDocument(markdown);
+  } catch (e) {
+    if (e instanceof ParseError) throw new ValidationError(e.message);
+    throw e;
+  }
+}
+
+/** Cheap structural checks (no Markdown parsing). */
+export function prepublish(body: unknown): PreparedPublish {
   if (body === null || typeof body !== "object" || Array.isArray(body)) {
     throw new ValidationError("body must be a JSON object");
   }
@@ -58,26 +83,29 @@ export function validatePublishBody(body: unknown): PublishInput {
   if (b.title !== undefined && typeof b.title !== "string") throw new ValidationError("title must be a string");
   if (b.board !== undefined && typeof b.board !== "string") throw new ValidationError("board must be a string");
 
-  let parsed: ParsedDocument;
-  try {
-    parsed = parseDocument(b.markdown);
-  } catch (e) {
-    if (e instanceof ParseError) throw new ValidationError(e.message);
-    throw e;
-  }
+  return {
+    slug,
+    markdown: b.markdown,
+    titleOverride: (b.title as string | undefined)?.trim() || undefined,
+    boardOverride: (b.board as string | undefined)?.trim() || undefined,
+  };
+}
+
+/** Combine the prepared body with the parsed document into the final publish input. */
+export function finishPublish(pre: PreparedPublish, parsed: ParsedDocument): PublishInput {
   if (parsed.issues.length === 0) {
     throw new ValidationError("markdown contains no issues (add at least one H2 heading)");
   }
 
-  const title = ((b.title as string | undefined)?.trim() || parsed.title || slug).trim();
+  const title = (pre.titleOverride || parsed.title || pre.slug).trim();
   if (title.length > MAX_TITLE_LENGTH) {
     throw new ValidationError(`title exceeds ${MAX_TITLE_LENGTH} characters`);
   }
 
-  const board = ((b.board as string | undefined)?.trim() || parsed.frontMatter.board || DEFAULT_BOARD).trim();
+  const board = (pre.boardOverride || parsed.frontMatter.board || DEFAULT_BOARD).trim();
   if (!BOARD_RE.test(board)) {
     throw new ValidationError("board must match ^[a-z0-9][a-z0-9_-]{0,63}$");
   }
 
-  return { slug, title, board, markdown: b.markdown, parsed };
+  return { slug: pre.slug, title, board, markdown: pre.markdown, parsed };
 }

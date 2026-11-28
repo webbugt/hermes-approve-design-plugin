@@ -11,7 +11,9 @@
  *   untouched. Each issue also carries allowlist-sanitised `html`.
  */
 import { parse as parseYaml } from "yaml";
-import { isAllowedImageUrl, sanitiseMarkdown, type Screenshot } from "./markdown";
+// The explicit `.ts` extension lets the sanitise worker (src/lib/sanitise-worker.mjs)
+// load this module with Node's native type stripping, without a bundler.
+import { isAllowedImageUrl, sanitiseMarkdown, type Screenshot } from "./markdown.ts";
 
 export { isAllowedImageUrl, type Screenshot };
 
@@ -121,13 +123,25 @@ function uniqueId(base: string, used: Set<string>): string {
  * screenshots and card id found in it. Images are lifted out of the text into
  * `screenshots`.
  */
-export const sanitiseIssueBody = sanitiseMarkdown;
+export function sanitiseIssueBody(body: string): ReturnType<typeof sanitiseMarkdown> {
+  try {
+    return sanitiseMarkdown(body);
+  } catch (e) {
+    // Hostile input can hit engine limits (e.g. "Maximum call stack size exceeded"
+    // on thousands of nested block quotes). That is a client error, not a 500.
+    throw new ParseError(`an issue body could not be sanitised (${e instanceof Error ? e.name : "error"}): too deeply nested or too large`);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Document
 // ---------------------------------------------------------------------------
 
-function cleanHeading(raw: string): string {
+/** Headings are titles: more than this many characters of one is never used. Also bounds the regex work below. */
+const MAX_HEADING_SOURCE = 2000;
+
+function cleanHeading(rawHeading: string): string {
+  const raw = rawHeading.length > MAX_HEADING_SOURCE ? rawHeading.slice(0, MAX_HEADING_SOURCE) : rawHeading;
   return raw
     .replace(/[ \t]+#+[ \t]*$/, "") // closing hashes
     .replace(/<!--[\s\S]*?-->/g, "")

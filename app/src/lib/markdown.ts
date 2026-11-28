@@ -141,6 +141,15 @@ function applyEdits(src: string, start: number, end: number, edits: Edit[]): str
   return out + src.slice(cursor, end);
 }
 
+/**
+ * `target.push(...items)` throws a RangeError once `items` has more than ~100k
+ * entries (V8 argument limit); a 400 KB body of `<b>` tags produces that many
+ * edits. Always append in a loop.
+ */
+function pushAll<T>(target: T[], items: readonly T[]): void {
+  for (const item of items) target.push(item);
+}
+
 function offsets(node: Nodes): [number, number] | null {
   const s = node.position?.start.offset;
   const e = node.position?.end.offset;
@@ -166,12 +175,12 @@ function analyse(src: string, tree: Root, extractCard: boolean): PassResult {
   const screenshots: Screenshot[] = [];
   let card: string | undefined;
 
-  /** Delete a range; `eol` also takes the line break after it (definitions). */
-  const del = (s: number, e: number, eol = false): Edit => ({
-    start: s,
-    end: eol && src[e] === "\n" ? e + 1 : e,
-    text: "",
-  });
+  /**
+   * Delete a range. Never takes the line break after it: removing a node's
+   * newline would join the next line onto this one and change the block
+   * structure (`> - [r]: x` lines would nest one level deeper per removal).
+   */
+  const del = (s: number, e: number): Edit => ({ start: s, end: e, text: "" });
 
   // Titles and reference labels are not parsed as inline Markdown, so markup in
   // them would stay verbatim in `text`. Treat such links/definitions as unsafe.
@@ -231,7 +240,7 @@ function analyse(src: string, tree: Root, extractCard: boolean): PassResult {
               }
             }
             const endOff = offsets(children[j])?.[1] ?? e;
-            out.push(del(s, endOff, false));
+            out.push(del(s, endOff));
             i = j;
             break;
           }
@@ -243,30 +252,30 @@ function analyse(src: string, tree: Root, extractCard: boolean): PassResult {
           break;
         }
         case "definition":
-          if (!defOk(node)) out.push(del(s, e, true));
+          if (!defOk(node)) out.push(del(s, e));
           break;
         case "image":
           addShot(node.alt ?? "", node.url);
-          out.push(del(s, e, false));
+          out.push(del(s, e));
           break;
         case "imageReference": {
           const def = defs.get(node.identifier);
           if (def && defOk(def)) addShot(node.alt ?? "", def.url);
-          out.push(del(s, e, false));
+          out.push(del(s, e));
           break;
         }
         case "link":
-          if (linkOk(node.url, node.title)) out.push(...editsFor(node));
+          if (linkOk(node.url, node.title)) pushAll(out, editsFor(node));
           else out.push(unwrap(node, s, e));
           break;
         case "linkReference": {
           const def = defs.get(node.identifier);
-          if (def && defOk(def) && !markup(node.label)) out.push(...editsFor(node));
+          if (def && defOk(def) && !markup(node.label)) pushAll(out, editsFor(node));
           else out.push(unwrap(node, s, e));
           break;
         }
         default:
-          if ("children" in node) out.push(...editsFor(node as Parent));
+          if ("children" in node) pushAll(out, editsFor(node as Parent));
       }
     }
     return out;
@@ -350,7 +359,7 @@ export function sanitiseMarkdown(body: string): SanitisedBody {
   for (let pass = 0; pass < MAX_PASSES; pass++) {
     const tree = fromMarkdown(src);
     const result = analyse(src, tree, pass === 0);
-    screenshots.push(...result.screenshots);
+    pushAll(screenshots, result.screenshots);
     if (card === undefined) card = result.card;
     if (result.edits.length === 0) {
       return { text: src, html: renderHtml(tree), card, screenshots };

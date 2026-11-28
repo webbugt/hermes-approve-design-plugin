@@ -181,7 +181,7 @@ describe("POST /api/publish", () => {
 
 describe("GET /api/docs and /api/docs/[slug]", () => {
   it("lists published docs with issue counts, newest first", async () => {
-    await saveDocument({ slug: "old", title: "Old", board: "b", markdown: "## a\n" });
+    await saveDocument({ slug: "old", title: "Old", board: "b", markdown: "## a\n", issues: [] });
     await new Promise((r) => setTimeout(r, 5));
     await publishPOST(post({ slug: "new-one", markdown: md }));
     const body = await (await listGET()).json();
@@ -267,12 +267,34 @@ describe("GET /api/docs and /api/docs/[slug]", () => {
       expect(good.status).toBe(200);
     });
 
-    it("list tolerates a doc whose markdown no longer parses", async () => {
+    it("list never reads the markdown: a damaged .md does not change the stored issue count", async () => {
       await publishPOST(post({ slug: "fm", markdown: md }));
       await fs.writeFile(path.join(dir, "docs", "fm.md"), "---\n: [broken\n---\n## a\n");
       const list = await listGET();
       expect(list.status).toBe(200);
-      expect((await list.json()).docs[0]).toMatchObject({ slug: "fm", issues: 0 });
+      expect((await list.json()).docs[0]).toMatchObject({ slug: "fm", issues: 2 });
+    });
+
+    it("a meta without issueCount (pre-fix2 layout) is skipped by the list and 404s", async () => {
+      await publishPOST(post({ slug: "legacy", markdown: md }));
+      const metaFile = path.join(dir, "docs", "legacy.meta.json");
+      const meta = JSON.parse(await fs.readFile(metaFile, "utf8"));
+      delete meta.issueCount;
+      await fs.writeFile(metaFile, JSON.stringify(meta));
+      expect((await (await listGET()).json()).docs).toEqual([]);
+      const doc = await docGET(new Request("http://x"), { params: Promise.resolve({ slug: "legacy" }) });
+      expect(doc.status).toBe(404);
+    });
+
+    it("a missing or corrupt issues file makes the doc unreadable (404), not a 500", async () => {
+      await publishPOST(post({ slug: "noissues", markdown: md }));
+      const file = path.join(dir, "docs", "noissues.issues.json");
+      for (const content of [null, "", "{not json", "{}", "[1]"]) {
+        if (content === null) await fs.rm(file);
+        else await fs.writeFile(file, content);
+        const doc = await docGET(new Request("http://x"), { params: Promise.resolve({ slug: "noissues" }) });
+        expect(doc.status).toBe(404);
+      }
     });
   });
 

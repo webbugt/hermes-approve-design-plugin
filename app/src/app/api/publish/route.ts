@@ -1,6 +1,7 @@
 import { ParseError } from "@/lib/parser";
+import { BudgetError, BusyError, parseDocumentBounded } from "@/lib/sanitise-runner";
 import { saveDocument } from "@/lib/storage";
-import { MAX_MARKDOWN_BYTES, ValidationError, validatePublishBody } from "@/lib/validation";
+import { MAX_MARKDOWN_BYTES, ValidationError, finishPublish, prepublish } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -66,20 +67,27 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   try {
-    const input = validatePublishBody(body);
+    const pre = prepublish(body);
+    // Sanitising runs in a worker thread with a hard time budget (see sanitise-runner).
+    const parsed = await parseDocumentBounded(pre.markdown);
+    const input = finishPublish(pre, parsed);
     await saveDocument({
       slug: input.slug,
       title: input.title,
       board: input.board,
       markdown: input.markdown,
+      issues: input.parsed.issues,
     });
     return Response.json(
       { slug: input.slug, url: `${baseUrl(req)}/docs/${input.slug}`, issues: input.parsed.issues.length },
       { status: 201 },
     );
   } catch (e) {
-    if (e instanceof ValidationError || e instanceof ParseError) {
+    if (e instanceof ValidationError || e instanceof ParseError || e instanceof BudgetError) {
       return Response.json({ error: e.message }, { status: 400 });
+    }
+    if (e instanceof BusyError) {
+      return Response.json({ error: e.message }, { status: 503, headers: { "retry-after": "5" } });
     }
     console.error("publish failed", e);
     return Response.json({ error: "internal error" }, { status: 500 });
