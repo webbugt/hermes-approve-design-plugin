@@ -22,3 +22,19 @@ Board: `hermes-approve-design-plugin`
 - any content type other than `application/json` (415; an empty body or `{}` is fine for confirm).
 
 Requests with no `Origin` and no `Sec-Fetch-Site` (curl, the plugin) are allowed, but they must still send `Content-Type: application/json`.
+
+## UI (Phase 1)
+
+- `/` dashboard: documents and decisions tables, filters for slug, category, status, date range and text (a plain GET form, so a filtered view is a shareable URL). Every row links to `/docs/<slug>`.
+- `/docs/<slug>`: one issue at a time with Previous/Next and numbered chips, screenshots, four category buttons (Phase needs a phase name), note field, "n of N decided" progress and a Confirm button that shows how many issues stay open. The viewer opens on the first undecided issue.
+- `/uploads/<file>`: serves raster images (png, jpg, gif, webp) from `DATA_DIR/uploads` for screenshots referenced as `/uploads/...`. Plain file names only, `nosniff`, sandbox CSP.
+- Reads are Host-checked too (`src/proxy.ts`): a non-loopback Host that is not in `APP_ALLOWED_HOSTS` gets 403 on every page and API route.
+
+### Screenshot harness
+
+```
+cd app
+scripts/run-screenshots.sh ../docs/screenshots
+```
+
+Builds the app, starts `pnpm start -p 3100` on a throw-away `DATA_DIR`, seeds fixtures (`scripts/fixture.mjs`), drives the installed `google-chrome` over the DevTools protocol (`scripts/capture.mjs`, debug port 3191), also clicks through a decision and a confirm in the real browser, and stops the server on exit. Fixture screenshot is a synthetic mock image, not real user data.

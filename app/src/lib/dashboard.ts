@@ -12,6 +12,7 @@ import {
   type DocRow,
   type SearchableRow,
 } from "./filters";
+import type { Category } from "./decisions";
 import { listDocuments, listPlans, readDecisions, readStoredIssues } from "./storage";
 
 export async function listDocRows(filters: DocFilters): Promise<DocRow[]> {
@@ -46,4 +47,44 @@ export async function listDocRows(filters: DocFilters): Promise<DocRow[]> {
     entries.push({ row, searchText: withQ ? buildSearchText(meta, issues!, decisions) : undefined });
   }
   return applyFilters(entries, filters);
+}
+
+/** One decision on the dashboard, with its document and issue title. */
+export interface DecisionRow {
+  slug: string;
+  docTitle: string;
+  issueId: string;
+  issueTitle: string;
+  category: Category;
+  phase?: string;
+  note?: string;
+  decidedAt: string;
+}
+
+/**
+ * Decisions of the listed documents, newest first. When the category filter
+ * names a real category only decisions of that category are listed.
+ */
+export async function listDecisionRows(rows: readonly DocRow[], filters: DocFilters): Promise<DecisionRow[]> {
+  const out: DecisionRow[] = [];
+  for (const row of rows) {
+    const [decisions, issues] = await Promise.all([readDecisions(row.slug), readStoredIssues(row.slug)]);
+    if (!issues) continue;
+    for (const issue of issues) {
+      if (!Object.hasOwn(decisions, issue.id)) continue;
+      const d = decisions[issue.id];
+      if (filters.category !== undefined && filters.category !== "remaining" && d.category !== filters.category) continue;
+      out.push({
+        slug: row.slug,
+        docTitle: row.title,
+        issueId: issue.id,
+        issueTitle: issue.title,
+        category: d.category,
+        phase: d.phase,
+        note: d.note,
+        decidedAt: d.decidedAt,
+      });
+    }
+  }
+  return out.sort((a, b) => b.decidedAt.localeCompare(a.decidedAt));
 }

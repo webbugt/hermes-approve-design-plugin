@@ -38,7 +38,7 @@ function splitHost(value: string): { hostname: string; port: string } | null {
  * This is the DNS-rebinding defence: a rebound hostname resolves to 127.0.0.1
  * but the browser still sends the attacker's name in Host.
  */
-function hostAllowed(host: string): boolean {
+export function hostAllowed(host: string): boolean {
   const h = splitHost(host);
   if (!h) return false;
   if (LOOPBACK_HOSTNAMES.has(h.hostname)) return true;

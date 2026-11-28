@@ -5,8 +5,8 @@
 import { ValidationError } from "./validation";
 
 /** Categories a user can choose. `remaining` is implicit (no decision yet). */
-export const CATEGORIES = ["phase", "urgent", "not-urgent", "ignored"] as const;
-export type Category = (typeof CATEGORIES)[number];
+import { CATEGORIES, type Category } from "./categories";
+export { CATEGORIES, type Category };
 
 export const MAX_PHASE_LENGTH = 80;
 export const MAX_NOTE_LENGTH = 2000;

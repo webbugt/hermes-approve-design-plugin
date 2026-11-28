@@ -320,3 +320,17 @@ export async function listPlans(slug?: string): Promise<Plan[]> {
   }
   return plans.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.planId.localeCompare(a.planId));
 }
+
+/** Bytes of DATA_DIR/uploads/<file>; null when missing. `file` must already be a validated plain name. */
+export async function readUpload(file: string): Promise<Buffer | null> {
+  if (file.includes("/") || file.includes("\\") || file.includes("..") || file.startsWith(".")) {
+    throw new ValidationError("invalid upload name");
+  }
+  try {
+    return await fs.readFile(safePath("uploads", file));
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "EISDIR") return null;
+    throw e;
+  }
+}
