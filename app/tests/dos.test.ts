@@ -87,18 +87,22 @@ describe("M1: publish cost is bounded and never blocks the event loop", () => {
     ["128 KB of repeated *<i>* (18.2 s unbounded)", "*<i>*".repeat(Math.floor((128 * 1024) / 5))],
   ];
 
-  it.each(hostile)("%s: 201 or a 4xx JSON error within the budget, loop stays responsive", async (_n, body) => {
+  it.each(hostile)("%s: 201 or a 503 JSON error within the budget, loop stays responsive", async (_n, body) => {
     const { result: res, lagMs, elapsedMs } = await maxLoopLag(() => publishPOST(post({ slug: "hostile", markdown: issue(body) })));
-    expect([201, 400]).toContain(res.status);
+    expect([201, 503]).toContain(res.status);
     const json = await res.json();
-    if (res.status === 400) expect(json.error).toMatch(/too complex|budget/i);
+    if (res.status === 503) {
+      expect(json.error).toMatch(/too complex|budget/i);
+      expect(res.headers.get("retry-after")).toMatch(/^\d+$/);
+    }
     expect(elapsedMs).toBeLessThan(8000); // 4 s budget + worker start/stop on a loaded CI box
     expect(lagMs).toBeLessThan(500); // main thread never parses: /api/health stays < 1 s
   }, 30_000);
 
-  it("a document over the budget is rejected with 400, stores nothing, and the server keeps working", async () => {
+  it("a document over the budget gets 503 + Retry-After (not 400), stores nothing, and the server keeps working", async () => {
     const res = await publishPOST(post({ slug: "slow", markdown: issue("*<i>*".repeat(26_000)) }));
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(503);
+    expect(res.headers.get("retry-after")).toMatch(/^\d+$/);
     expect((await res.json()).error).toMatch(/too complex/);
     await expect(fs.access(path.join(dir, "docs"))).rejects.toThrow();
     expect((await publishPOST(post({ slug: "after", markdown: "## ok\nfine\n" }))).status).toBe(201);
@@ -199,9 +203,9 @@ describe("L4: very large edit counts do not throw", () => {
     expect(out.html).toBe("");
   }, 60_000);
 
-  it("the same payload through the publish route is 201 or 400, never 500", async () => {
+  it("the same payload through the publish route is 201, 400 or 503, never 500", async () => {
     const res = await publishPOST(post({ slug: "tags", markdown: issue("<b>".repeat(133_000)) }));
-    expect([201, 400]).toContain(res.status);
+    expect([201, 400, 503]).toContain(res.status);
   }, 60_000);
 
   it("many images do not overflow the screenshot push either", () => {
@@ -209,13 +213,15 @@ describe("L4: very large edit counts do not throw", () => {
     expect(out.screenshots).toHaveLength(5000);
   }, 60_000);
 
-  it("unexpected engine errors (stack overflow on deep nesting) become a ParseError / 400", async () => {
+  it("unexpected engine errors (stack overflow on deep nesting) become a ParseError / 400 (or 503 if the time budget hits first)", async () => {
     // In-process (main-thread stack) this overflows -> the sanitiser wrapper turns it into ParseError.
     expect(() => parseDocument(issue("> ".repeat(8_000) + "x"))).toThrow(ParseError);
     // The worker has a bigger stack, so the outcome for moderate depth differs (201 is fine); absurd
-    // depth ends as a stack overflow or the time budget. Either way: a 400, never a 500.
+    // depth ends as a stack overflow (deterministic: 400) or the time budget (503 + Retry-After).
+    // Never a 500.
     const res = await publishPOST(post({ slug: "deep", markdown: issue("> ".repeat(200_000) + "x") }));
-    expect(res.status).toBe(400);
+    expect([400, 503]).toContain(res.status);
+    if (res.status === 503) expect(res.headers.get("retry-after")).toMatch(/^\d+$/);
     expect(typeof (await res.json()).error).toBe("string");
   }, 60_000);
 });

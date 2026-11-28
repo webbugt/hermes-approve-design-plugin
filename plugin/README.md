@@ -104,8 +104,10 @@ Notes:
 ## Tests
 
 ```
-python -m pytest plugin        # from the repo root; needs only pytest
+python -m pytest plugin        # from the repo root; needs only pytest (plugin/pytest.ini pins the rootdir, see below)
 ```
+
+`plugin/pytest.ini` exists on purpose: the repo root is itself a package (install shim `__init__.py`), and without an ini file inside `plugin/` pytest would take the root as rootdir and try to import that shim as a top-level module. A 503 from the app (budget overrun or busy) is reported by `design_publish` as `HTTP 503 ... (temporary; retry in N s)`.
 
 Run with a fake executor, so no `hermes kanban` write happens. `test_real_parser.py` parses the generated argv with Hermes'
 own `kanban` argparse tree (parse only) and skips when no Hermes source is found (`HERMES_AGENT_SRC`) or its dependencies

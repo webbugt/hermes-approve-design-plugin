@@ -13,6 +13,20 @@ Phase 1 (planning). No authentication yet; auth is planned for a later phase.
 
 Board: `hermes-approve-design-plugin`
 
+## Install as a Hermes plugin
+
+`hermes plugins install` takes the repo root, so the root is a plugin too: `plugin.yaml` (name `hermes-approve-design-plugin`) and a shim `__init__.py` that only re-exports `register` from `plugin/`. The code and its tests live in `plugin/` (source of truth); `plugin/plugin.yaml` keeps the toolset name `design_approve` and a test fails if the two manifests drift. Check without installing or enabling anything:
+
+```
+hermes plugins validate <repo root>
+```
+
+Installing and enabling it in a profile is a config change that needs the user's OK; nothing in this repo does it.
+
+## Publish answers
+
+`POST /api/publish`: 201 on success; 400 for invalid or oversized input (retrying cannot help); 413 for a huge body; **503 with `Retry-After`** when sanitising exceeds the 4 s budget or the queue is full (retry; the document may be perfectly valid and the host just busy).
+
 ## Write-request guard
 
 `POST /api/publish`, `PUT /api/docs/<slug>/decisions/<issueId>` and `POST /api/docs/<slug>/confirm` refuse:

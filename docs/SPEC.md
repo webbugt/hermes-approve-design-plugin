@@ -39,7 +39,7 @@ Agents publish a Markdown design document as an HTML page. The user walks the is
 JSON here is app data, not project tracking; it does not replace PROJECT memories.
 
 ## 6. API (Next.js route handlers)
-- `POST /api/publish` body `{ slug, title?, markdown, board? }` -> 201 `{ slug, url, issues: n }`. Validation: slug `^[a-z0-9][a-z0-9-]{0,80}$`, markdown max 512 KB, path traversal impossible (slug is never used raw in a path other than after validation).
+- `POST /api/publish` body `{ slug, title?, markdown, board? }` -> 201 `{ slug, url, issues: n }`. Validation: slug `^[a-z0-9][a-z0-9-]{0,80}$`, markdown max 512 KB, path traversal impossible (slug is never used raw in a path other than after validation). Invalid or oversized input is 400. If sanitising exceeds the 4 s wall-clock budget (or the queue is full), the answer is **503 + `Retry-After: 5`**, never 400: a valid document must not be rejected because the host is loaded (user decision, card C-pkg). Deterministic failures inside the worker (stack overflow on absurd nesting, heap exhausted) stay 400.
 - `GET /api/docs?slug=&category=&status=&from=&to=&q=` -> list with per-doc counts of decided/remaining.
 - `GET /api/docs/[slug]` -> document, issues, decisions.
 - `PUT /api/docs/[slug]/decisions/[issueId]` body `{ category, phase?, note? }` -> 200. `category` in the allowed set; `phase` required when category is `phase`.

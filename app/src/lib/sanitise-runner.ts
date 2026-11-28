@@ -6,11 +6,11 @@
  * So the publish path never parses on the main thread: the whole parseDocument
  * run happens in a worker_thread that is terminated when it exceeds a wall-clock
  * budget. The event loop stays free (health checks answer in milliseconds) and
- * hostile input is rejected with a client error instead of being "eventually"
- * processed.
+ * hostile input is cut off after the budget instead of being "eventually"
+ * processed (the caller answers 503 + Retry-After, see BudgetError).
  *
  * Also limited: concurrent workers (each can burn a CPU for the full budget) and
- * waiting requests; beyond that the caller gets a 503-style BusyError.
+ * waiting requests; beyond that the caller gets a BusyError (503).
  */
 import { Worker } from "node:worker_threads";
 import { existsSync } from "node:fs";
@@ -28,7 +28,12 @@ const MAX_CONCURRENT = 2;
 const MAX_WAITING = 8;
 const WORKER_HEAP_MB = 512;
 
-/** The document needs more sanitising work than the budget allows (or crashed the worker). Client error. */
+/**
+ * Sanitising did not finish inside the wall-clock budget (or the worker died without an answer).
+ * Whether the document is at fault or the host is merely loaded cannot be told apart, so this is
+ * NOT a client error: the publish route answers 503 + Retry-After, never 400. A valid document
+ * must not be rejected because the machine was busy.
+ */
 export class BudgetError extends Error {
   constructor(message: string) {
     super(message);
@@ -100,13 +105,14 @@ function runWorker(markdown: string, timeoutMs: number): Promise<ParsedDocument>
       finish(() => {
         if (reply.ok) resolve(reply.parsed);
         else if (reply.kind === "parse") reject(new ParseError(reply.message));
-        else reject(new BudgetError("document could not be processed (too deeply nested or too large)"));
+        else reject(new ParseError("document could not be processed (too deeply nested or too large)"));
       }),
     );
     worker.once("error", (e) =>
       finish(() => {
         const code = (e as NodeJS.ErrnoException).code ?? "";
-        if (code === "ERR_WORKER_OUT_OF_MEMORY") reject(new BudgetError("document is too complex: processing ran out of memory"));
+        // Heap use is a property of the document, not of host load: deterministic, so a client error.
+        if (code === "ERR_WORKER_OUT_OF_MEMORY") reject(new ParseError("document is too complex: processing ran out of memory"));
         else reject(e);
       }),
     );
@@ -118,8 +124,9 @@ function runWorker(markdown: string, timeoutMs: number): Promise<ParsedDocument>
 
 /**
  * parseDocument() in a worker thread with a hard wall-clock budget.
- * Rejects with ParseError (bad document), BudgetError (too expensive) or
- * BusyError (queue full); anything else is an unexpected server error.
+ * Rejects with ParseError (bad document, deterministic: 400), BudgetError (time budget exceeded
+ * or worker lost: 503 + Retry-After) or BusyError (queue full: 503); anything else is an
+ * unexpected server error.
  */
 export async function parseDocumentBounded(markdown: string, opts: BoundedParseOptions = {}): Promise<ParsedDocument> {
   await acquire();

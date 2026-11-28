@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+from http.client import HTTPMessage
 import urllib.error
 
 import pytest
@@ -142,3 +143,28 @@ def test_apply_handler_reports_errors_instead_of_raising(monkeypatch, tmp_path):
 def test_data_dir_defaults_to_the_app_data_folder(monkeypatch):
     monkeypatch.delenv("DATA_DIR", raising=False)
     assert tools.data_dir().parts[-2:] == ("app", "data")
+
+
+def _headers(**kv):
+    # Real HTTPError.headers is an http.client.HTTPMessage (case-insensitive), not a dict.
+    msg = HTTPMessage()
+    for k, v in kv.items():
+        msg[k.replace("_", "-")] = v
+    return msg
+
+
+def test_publish_marks_503_as_temporary_with_retry_after():
+    # App-side budget overrun / busy: HTTP 503 + Retry-After. The document is not at fault.
+    def http_503(req, timeout=None):
+        hdrs = _headers(Retry_After="5")
+        raise urllib.error.HTTPError(req.full_url, 503, "busy", hdrs, io.BytesIO(b'{"error":"document is too complex: budget"}'))
+
+    with pytest.raises(pub.PublishError, match=r"HTTP 503: document is too complex: budget \(temporary; retry in 5 s\)"):
+        pub.publish("ok", "## a\nx\n", opener=http_503)
+
+    def http_400(req, timeout=None):  # a 400 is never described as temporary
+        raise urllib.error.HTTPError(req.full_url, 400, "bad", _headers(Retry_After="5"), io.BytesIO(b'{"error":"no issues found"}'))
+
+    with pytest.raises(pub.PublishError) as exc:
+        pub.publish("ok", "m", opener=http_400)
+    assert "temporary" not in str(exc.value)

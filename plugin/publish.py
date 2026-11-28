@@ -81,7 +81,12 @@ def publish(slug, markdown, title=None, board=None, *, env: Mapping[str, str] | 
             detail = json.loads(e.read(65536)).get("error", "")
         except (ValueError, AttributeError, OSError):
             pass
-        raise PublishError(f"app answered HTTP {e.code}" + (f": {detail}" if detail else "")) from None
+        message = f"app answered HTTP {e.code}" + (f": {detail}" if detail else "")
+        retry_after = (e.headers.get("retry-after") or "").strip() if getattr(e, "headers", None) else ""
+        if e.code == 503 and retry_after.isdigit():
+            # Budget overrun or busy: the document may be fine, the host is loaded. Say so, so the agent retries.
+            message += f" (temporary; retry in {retry_after} s)"
+        raise PublishError(message) from None
     except (urllib.error.URLError, OSError, TimeoutError) as e:
         raise PublishError(f"cannot reach the design app at {app_url(env)}: {getattr(e, 'reason', e)}") from None
     if status != 201:

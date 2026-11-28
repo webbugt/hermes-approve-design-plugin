@@ -15,6 +15,9 @@ export const dynamic = "force-dynamic";
  */
 const MAX_BODY_BYTES = 6 * MAX_MARKDOWN_BYTES + 64 * 1024;
 
+/** Seconds a client should wait before retrying a 503. */
+const RETRY_AFTER_SECONDS = "5";
+
 function baseUrl(req: Request): string {
   const configured = process.env.APP_BASE_URL?.trim();
   if (configured) return configured.replace(/\/+$/, "");
@@ -64,11 +67,13 @@ export async function POST(req: Request): Promise<Response> {
       { status: 201 },
     );
   } catch (e) {
-    if (e instanceof ValidationError || e instanceof ParseError || e instanceof BudgetError) {
+    if (e instanceof ValidationError || e instanceof ParseError) {
       return Response.json({ error: e.message }, { status: 400 });
     }
-    if (e instanceof BusyError) {
-      return Response.json({ error: e.message }, { status: 503, headers: { "retry-after": "5" } });
+    // Budget overrun or a full queue: transient from the client's point of view (the document may be
+    // perfectly valid and the host just busy), so 503 + Retry-After, never 400.
+    if (e instanceof BudgetError || e instanceof BusyError) {
+      return Response.json({ error: e.message }, { status: 503, headers: { "retry-after": RETRY_AFTER_SECONDS } });
     }
     console.error("publish failed", e);
     return Response.json({ error: "internal error" }, { status: 500 });

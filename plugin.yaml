@@ -1,0 +1,15 @@
+# Install manifest for `hermes plugins install <repo>` (the installer takes the repo root).
+# The code and its own manifest live in plugin/ (source of truth); the root __init__.py only
+# re-exports register() from there. Keep this file in step with plugin/plugin.yaml
+# (plugin/tests/test_root_package.py fails when they drift). Only `name` differs.
+name: hermes-approve-design-plugin
+version: 0.1.0
+description: "Publish Markdown design documents as review pages and apply the confirmed plan to Hermes kanban (hermes-approve-design-plugin, Phase 1)."
+author: webbugt
+kind: standalone
+platforms:
+  - linux
+  - macos
+provides_tools:
+  - design_publish
+  - design_apply_plan
