@@ -8,8 +8,13 @@ export async function GET(): Promise<Response> {
   const metas = await listDocuments();
   const docs = await Promise.all(
     metas.map(async (meta) => {
-      const doc = await readDocument(meta.slug);
-      const issues = doc ? parseDocument(doc.markdown).issues.length : 0;
+      let issues = 0;
+      try {
+        const doc = await readDocument(meta.slug);
+        issues = doc ? parseDocument(doc.markdown).issues.length : 0;
+      } catch {
+        /* unreadable or unparsable markdown: still list the document, with 0 issues */
+      }
       return { ...meta, issues };
     }),
   );

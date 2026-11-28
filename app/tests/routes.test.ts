@@ -96,8 +96,77 @@ describe("POST /api/publish", () => {
   });
 
   it("returns 413 when the body is far too large", async () => {
-    const res = await publishPOST(post({ slug: "ok", markdown: "## a\n" + "x".repeat(1024 * 1024 + 10) }));
+    const res = await publishPOST(post({ slug: "ok", markdown: "## a\n" + "x".repeat(4 * 1024 * 1024) }));
     expect(res.status).toBe(413);
+  });
+
+  // L1: JSON escaping must not make a legal (<= 512 KiB) markdown body unpublishable.
+  it("accepts markdown under 512 KiB even when JSON escaping inflates it 6x", async () => {
+    const markdown = "## a\n" + "\u0001".repeat(200_000);
+    const body = JSON.stringify({ slug: "ctl", markdown });
+    expect(Buffer.byteLength(markdown)).toBeLessThan(512 * 1024);
+    expect(Buffer.byteLength(body)).toBeGreaterThan(1024 * 1024);
+    const res = await publishPOST(post(body, true));
+    expect(res.status).toBe(201);
+    expect((await readDocument("ctl"))!.markdown).toBe(markdown);
+  });
+
+  it("accepts the worst case: exactly 512 KiB of control characters", async () => {
+    const markdown = "## a\n" + "\u0001".repeat(512 * 1024 - 5);
+    expect(Buffer.byteLength(markdown)).toBe(512 * 1024);
+    const res = await publishPOST(post({ slug: "worst", markdown }));
+    expect(res.status).toBe(201);
+  });
+
+  // L2: chunked bodies (no content-length) are read with a byte counter and aborted at the cap.
+  function chunked(chunkCount: number, chunkBytes: number): { req: Request; pulled: () => number; cancelled: () => boolean } {
+    let pulled = 0;
+    let cancelled = false;
+    const chunk = new Uint8Array(chunkBytes).fill(0x20);
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulled >= chunkCount) return controller.close();
+        pulled++;
+        controller.enqueue(chunk);
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const req = new Request("http://127.0.0.1:3100/api/publish", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: stream,
+      duplex: "half",
+    } as RequestInit);
+    expect(req.headers.get("content-length")).toBeNull();
+    return { req, pulled: () => pulled, cancelled: () => cancelled };
+  }
+
+  it("aborts an endless chunked body at the cap instead of buffering it", async () => {
+    const { req, pulled, cancelled } = chunked(100_000, 64 * 1024); // would be ~6.5 GB
+    const res = await publishPOST(req);
+    expect(res.status).toBe(413);
+    expect(cancelled()).toBe(true);
+    // cap is ~3.06 MiB = ~49 chunks of 64 KiB; allow stream read-ahead, but nowhere near 100k
+    expect(pulled()).toBeLessThan(200);
+  });
+
+  it("still accepts a normal chunked body", async () => {
+    const payload = new TextEncoder().encode(JSON.stringify({ slug: "chunky", markdown: md }));
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(payload.slice(0, 10));
+        controller.enqueue(payload.slice(10));
+        controller.close();
+      },
+    });
+    const req = new Request("http://127.0.0.1:3100/api/publish", {
+      method: "POST",
+      body: stream,
+      duplex: "half",
+    } as RequestInit);
+    expect((await publishPOST(req)).status).toBe(201);
   });
 
   it("never writes outside DATA_DIR for traversal attempts", async () => {
@@ -131,9 +200,80 @@ describe("GET /api/docs and /api/docs/[slug]", () => {
     const body = await res.json();
     expect(body).toMatchObject({ slug: "my-doc", title: "Front title", markdown: md, decisions: {} });
     expect(body.issues).toEqual([
-      { id: "first", title: "First", text: "text", card: "t_abc123", screenshots: [{ alt: "s", url: "https://a.b/c.png" }] },
-      { id: "second", title: "Second", text: "more", screenshots: [] },
+      {
+        id: "first",
+        title: "First",
+        text: "text",
+        html: "<p>text</p>",
+        card: "t_abc123",
+        screenshots: [{ alt: "s", url: "https://a.b/c.png" }],
+      },
+      { id: "second", title: "Second", text: "more", html: "<p>more</p>", screenshots: [] },
     ]);
+  });
+
+  it("GET /api/docs/[slug] serves sanitised output for the R1 payloads", async () => {
+    const payloads = [
+      "`a\n\n<script>alert(1)</script>\n\n`",
+      "\\`<img src=x onerror=alert(1)>`",
+      "<div>\n```\n<script>alert(2)</script>\n```\n</div>",
+      "> [r]: javascript:alert(3)\n\n[click][r]",
+      "- [r]: javascript:alert(5)\n\n[go][r]",
+      "[a [b] c](javascript:alert(4))",
+      "[x](javascript:a((1)))",
+      "![a [b]](data:image/svg+xml,x)",
+    ];
+    const markdown = payloads.map((p, n) => `## P${n + 1}\n${p}\n`).join("");
+    expect((await publishPOST(post({ slug: "xss", markdown }))).status).toBe(201);
+    const res = await docGET(new Request("http://x"), { params: Promise.resolve({ slug: "xss" }) });
+    const body = await res.json();
+    expect(body.issues).toHaveLength(8);
+    for (const issue of body.issues) {
+      const out = JSON.stringify([issue.text, issue.html, issue.screenshots]);
+      expect(out).not.toMatch(/<script|onerror|javascript:|data:/i);
+    }
+  });
+
+  // L3: corrupt or incomplete meta must never turn reads into 500s.
+  describe("corrupt meta files", () => {
+    async function writeMeta(slug: string, content: string) {
+      await fs.mkdir(path.join(dir, "docs"), { recursive: true });
+      await fs.writeFile(path.join(dir, "docs", `${slug}.md`), "## a\n");
+      await fs.writeFile(path.join(dir, "docs", `${slug}.meta.json`), content);
+    }
+    const corrupt: Array<[string, string]> = [
+      ["truncated JSON", '{"title": "x", "slug": "bad'],
+      ["empty file", ""],
+      ["JSON null", "null"],
+      ["JSON array", "[]"],
+      ["missing updatedAt", JSON.stringify({ title: "t", slug: "bad", board: "b" })],
+      ["non-string updatedAt", JSON.stringify({ title: "t", slug: "bad", board: "b", updatedAt: 5 })],
+      ["unparsable updatedAt", JSON.stringify({ title: "t", slug: "bad", board: "b", updatedAt: "yesterday" })],
+      ["missing slug", JSON.stringify({ title: "t", board: "b", updatedAt: new Date().toISOString() })],
+      ["traversal slug in meta", JSON.stringify({ title: "t", slug: "../x", board: "b", updatedAt: new Date().toISOString() })],
+      ["slug mismatch", JSON.stringify({ title: "t", slug: "other", board: "b", updatedAt: new Date().toISOString() })],
+    ];
+    it.each(corrupt)("%s: list skips it, doc route 404s, good docs still served", async (_n, content) => {
+      await publishPOST(post({ slug: "good", markdown: md }));
+      await writeMeta("bad", content);
+
+      const list = await listGET();
+      expect(list.status).toBe(200);
+      expect((await list.json()).docs.map((d: { slug: string }) => d.slug)).toEqual(["good"]);
+
+      const doc = await docGET(new Request("http://x"), { params: Promise.resolve({ slug: "bad" }) });
+      expect(doc.status).toBe(404);
+      const good = await docGET(new Request("http://x"), { params: Promise.resolve({ slug: "good" }) });
+      expect(good.status).toBe(200);
+    });
+
+    it("list tolerates a doc whose markdown no longer parses", async () => {
+      await publishPOST(post({ slug: "fm", markdown: md }));
+      await fs.writeFile(path.join(dir, "docs", "fm.md"), "---\n: [broken\n---\n## a\n");
+      const list = await listGET();
+      expect(list.status).toBe(200);
+      expect((await list.json()).docs[0]).toMatchObject({ slug: "fm", issues: 0 });
+    });
   });
 
   it("404 for unknown slug and 400 for invalid slug", async () => {

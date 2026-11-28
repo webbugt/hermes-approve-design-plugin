@@ -5,7 +5,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { ValidationError, assertValidSlug } from "./validation";
+import { ValidationError, assertValidSlug, isValidSlug } from "./validation";
 
 export interface DocMeta {
   title: string;
@@ -104,11 +104,35 @@ export function saveDocument(input: SaveInput): Promise<DocMeta> {
   });
 }
 
+/**
+ * Parse and validate a stored meta file. Returns null for corrupt or
+ * incomplete content (bad JSON, missing/invalid slug, title or timestamps), so
+ * one damaged file never turns a read into a 500.
+ */
+function parseMeta(raw: string, expectedSlug?: string): DocMeta | null {
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (data === null || typeof data !== "object" || Array.isArray(data)) return null;
+  const m = data as Record<string, unknown>;
+  if (!isValidSlug(m.slug) || (expectedSlug !== undefined && m.slug !== expectedSlug)) return null;
+  if (typeof m.title !== "string" || typeof m.board !== "string") return null;
+  if (typeof m.updatedAt !== "string" || Number.isNaN(Date.parse(m.updatedAt))) return null;
+  const publishedAt = typeof m.publishedAt === "string" && !Number.isNaN(Date.parse(m.publishedAt)) ? m.publishedAt : m.updatedAt;
+  const versionCount = typeof m.versionCount === "number" && Number.isFinite(m.versionCount) ? m.versionCount : 1;
+  return { title: m.title, slug: m.slug, board: m.board, publishedAt, updatedAt: m.updatedAt, versionCount };
+}
+
+/** Null when the document is missing or its stored files are unusable. */
 export async function readDocument(slug: string): Promise<{ meta: DocMeta; markdown: string } | null> {
   const { md, meta } = docPaths(slug);
   const [metaRaw, markdown] = await Promise.all([readIfExists(meta), readIfExists(md)]);
   if (metaRaw === null || markdown === null) return null;
-  return { meta: JSON.parse(metaRaw) as DocMeta, markdown };
+  const parsed = parseMeta(metaRaw, slug);
+  return parsed ? { meta: parsed, markdown } : null;
 }
 
 /** All document metas, newest update first. Unreadable entries are skipped. */
@@ -126,11 +150,9 @@ export async function listDocuments(): Promise<DocMeta[]> {
     if (!name.endsWith(".meta.json")) continue;
     const raw = await readIfExists(path.join(dir, name));
     if (raw === null) continue;
-    try {
-      metas.push(JSON.parse(raw) as DocMeta);
-    } catch {
-      /* skip corrupt meta */
-    }
+    const meta = parseMeta(raw);
+    // Skip corrupt/incomplete metas and files whose name does not match their slug.
+    if (meta && name === `${meta.slug}.meta.json`) metas.push(meta);
   }
   return metas.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }

@@ -157,9 +157,14 @@ describe("sanitisation of HTML", () => {
     expect(i.text).not.toMatch(/alert|display|iframe|unterminated|<script/i);
   });
 
-  it("removes raw tags and event-handler attributes but keeps text", () => {
-    const [i] = parseDocument('## A\n<div onclick="evil()">hello <b>world</b></div>\n<img src=x onerror=alert(1)>\n').issues;
-    expect(i.text).toBe("hello world");
+  it("removes inline raw tags and event-handler attributes but keeps text", () => {
+    const [i] = parseDocument('## A\nhello <b onclick="evil()">world</b> <img src=x onerror=alert(1)>!\n').issues;
+    expect(i.text).toBe("hello world !");
+  });
+
+  it("drops a whole raw HTML block (CommonMark html block), including its text", () => {
+    const [i] = parseDocument('## A\n<div onclick="evil()">hello <b>world</b></div>\n<img src=x onerror=alert(1)>\n\nafter\n').issues;
+    expect(i.text).toBe("after");
   });
 
   it("removes ordinary HTML comments", () => {

@@ -6,22 +6,23 @@
  * - `<!-- card: t_xxxxx -->` inside an issue links it to a kanban card.
  * - Screenshots are Markdown images; only http(s) URLs and `/uploads/...`
  *   paths are accepted.
- * - Issue text is sanitised: raw HTML is removed, unsafe link schemes are
- *   dropped. Code (fenced blocks, inline code spans) is left untouched.
+ * - Issue text is sanitised from a real CommonMark parse (see ./markdown):
+ *   raw HTML is removed, unsafe link/image URLs are dropped, code is left
+ *   untouched. Each issue also carries allowlist-sanitised `html`.
  */
 import { parse as parseYaml } from "yaml";
+import { isAllowedImageUrl, sanitiseMarkdown, type Screenshot } from "./markdown";
 
-export interface Screenshot {
-  alt: string;
-  url: string;
-}
+export { isAllowedImageUrl, type Screenshot };
 
 export interface Issue {
   /** Stable slug of the heading, de-duplicated with -2, -3 suffixes. */
   id: string;
   title: string;
-  /** Sanitised Markdown body (images and comments removed). */
+  /** Sanitised Markdown body (images, raw HTML and comments removed). */
   text: string;
+  /** Allowlist-sanitised HTML of `text`. The UI must render this, never the raw document. */
+  html: string;
   /** Kanban card id from `<!-- card: t_... -->`, if present. */
   card?: string;
   screenshots: Screenshot[];
@@ -46,19 +47,6 @@ export class ParseError extends Error {
     this.name = "ParseError";
   }
 }
-
-const CARD_RE = /<!--\s*card:\s*(t_[A-Za-z0-9]+)\s*-->/;
-const ANY_COMMENT_RE = /<!--[\s\S]*?(?:-->|$)/g;
-// Destination: <...> or non-space chars with one level of balanced parentheses.
-const DEST = String.raw`(<[^>\n]*>|(?:[^\s()]|\([^\s()]*\))*)`;
-const TITLE = String.raw`(?:\s+(?:"[^"]*"|'[^']*'))?`;
-const IMAGE_RE = new RegExp(String.raw`!\[([^\]]*)\]\(\s*${DEST}${TITLE}\s*\)`, "g");
-const LINK_RE = new RegExp(String.raw`(?<!!)\[([^\]]*)\]\(\s*${DEST}${TITLE}\s*\)`, "g");
-const REF_DEF_RE = /^[ ]{0,3}\[[^\]\n]+\]:\s*(\S+).*$/gm;
-const DANGEROUS_BLOCK_RE =
-  /<(script|style|iframe|object|embed|noscript|template|svg|math)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi;
-const TAG_RE = /<\/?[A-Za-z][^>]*>?/g;
-const AUTOLINK_RE = /^<(?:https?:\/\/|mailto:)[^\s<>]+>$/i;
 
 // ---------------------------------------------------------------------------
 // Front matter
@@ -125,161 +113,15 @@ function uniqueId(base: string, used: Set<string>): string {
 }
 
 // ---------------------------------------------------------------------------
-// Code-aware segmentation
-// ---------------------------------------------------------------------------
-
-interface Segment {
-  code: boolean;
-  text: string;
-}
-
-/** Split text into fenced-code, inline-code and prose segments (in order). */
-function segment(text: string): Segment[] {
-  const out: Segment[] = [];
-  const lines = text.split("\n");
-  let prose: string[] = [];
-  let fence: { char: string; len: number; lines: string[] } | null = null;
-
-  const flushProse = () => {
-    if (prose.length) {
-      out.push(...splitInlineCode(prose.join("\n") + "\n"));
-      prose = [];
-    }
-  };
-
-  for (const line of lines) {
-    if (fence) {
-      fence.lines.push(line);
-      const close = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(line.replace(/\r$/, ""));
-      if (close && close[1][0] === fence.char && close[1].length >= fence.len) {
-        out.push({ code: true, text: fence.lines.join("\n") + "\n" });
-        fence = null;
-      }
-      continue;
-    }
-    const open = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/.exec(line.replace(/\r$/, ""));
-    if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
-      flushProse();
-      fence = { char: open[1][0], len: open[1].length, lines: [line] };
-      continue;
-    }
-    prose.push(line);
-  }
-  if (fence) out.push({ code: true, text: fence.lines.join("\n") + "\n" }); // unterminated fence runs to the end
-  flushProse();
-
-  // The "\n" appended per chunk over-counts by one at the very end; trim it.
-  const last = out[out.length - 1];
-  if (last && last.text.endsWith("\n") && !text.endsWith("\n")) last.text = last.text.slice(0, -1);
-  return out;
-}
-
-function splitInlineCode(text: string): Segment[] {
-  const out: Segment[] = [];
-  const re = /(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g;
-  let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text))) {
-    if (m.index > last) out.push({ code: false, text: text.slice(last, m.index) });
-    out.push({ code: true, text: m[0] });
-    last = m.index + m[0].length;
-  }
-  if (last < text.length) out.push({ code: false, text: text.slice(last) });
-  return out;
-}
-
-// ---------------------------------------------------------------------------
 // Sanitisation / extraction
 // ---------------------------------------------------------------------------
 
-export function isAllowedImageUrl(raw: string): boolean {
-  const url = raw.trim();
-  if (!url || /[\s\u0000-\u001f<>"']/.test(url)) return false;
-  if (/^https?:\/\/[^/\s]+/i.test(url)) {
-    try {
-      const u = new URL(url);
-      return (u.protocol === "http:" || u.protocol === "https:") && !u.username && !u.password;
-    } catch {
-      return false;
-    }
-  }
-  if (url.startsWith("/uploads/")) {
-    const rest = url.slice("/uploads/".length);
-    if (!rest || rest.includes("\\") || rest.includes("//")) return false;
-    let decoded: string;
-    try {
-      decoded = decodeURIComponent(rest);
-    } catch {
-      return false;
-    }
-    return !decoded.split("/").some((p) => p === ".." || p === "." || p === "") && !decoded.includes("\\");
-  }
-  return false;
-}
-
-function isAllowedLinkUrl(raw: string): boolean {
-  const url = raw.trim();
-  if (!url) return false;
-  if (/[\u0000-\u001f]/.test(url)) return false;
-  if (url.startsWith("#") || url.startsWith("/")) return !url.startsWith("//");
-  return /^(https?:|mailto:)/i.test(url);
-}
-
-function unwrapDest(dest: string): string {
-  return dest.startsWith("<") && dest.endsWith(">") ? dest.slice(1, -1) : dest;
-}
-
-function sanitiseProse(text: string): string {
-  let t = text.replace(ANY_COMMENT_RE, "");
-  t = t.replace(DANGEROUS_BLOCK_RE, "");
-  t = t.replace(TAG_RE, (tag) => (AUTOLINK_RE.test(tag) ? tag : ""));
-  t = t.replace(LINK_RE, (full, label: string, dest: string) =>
-    isAllowedLinkUrl(unwrapDest(dest)) ? full : label,
-  );
-  t = t.replace(REF_DEF_RE, (full, dest: string) => (isAllowedLinkUrl(unwrapDest(dest)) ? full : ""));
-  return t;
-}
-
 /**
- * Sanitise issue Markdown. Returns the cleaned text plus the screenshots and
- * card id found in it. Images are lifted out of the text into `screenshots`.
+ * Sanitise issue Markdown. Returns the cleaned text and HTML plus the
+ * screenshots and card id found in it. Images are lifted out of the text into
+ * `screenshots`.
  */
-export function sanitiseIssueBody(body: string): { text: string; card?: string; screenshots: Screenshot[] } {
-  const segments = segment(body);
-
-  // Card id: first comment outside code.
-  let card: string | undefined;
-  for (const s of segments) {
-    if (s.code) continue;
-    const m = CARD_RE.exec(s.text);
-    if (m) {
-      card = m[1];
-      break;
-    }
-  }
-
-  const screenshots: Screenshot[] = [];
-  const parts = segments.map((s) => {
-    if (s.code) return s.text;
-    // Comments and dangerous blocks go first so images inside them are not extracted.
-    let t = s.text.replace(ANY_COMMENT_RE, "").replace(DANGEROUS_BLOCK_RE, "");
-    t = t.replace(IMAGE_RE, (_full, alt: string, dest: string) => {
-      const url = unwrapDest(dest).trim();
-      if (isAllowedImageUrl(url)) {
-        screenshots.push({ alt: alt.trim(), url });
-      }
-      return "";
-    });
-    return sanitiseProse(t);
-  });
-
-  const text = parts
-    .join("")
-    .replace(/[ \t]+$/gm, "")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-  return { text, card, screenshots };
-}
+export const sanitiseIssueBody = sanitiseMarkdown;
 
 // ---------------------------------------------------------------------------
 // Document
@@ -336,9 +178,9 @@ export function parseDocument(markdown: string): ParsedDocument {
 
   const used = new Set<string>();
   const issues: Issue[] = raws.map((r) => {
-    const { text, card, screenshots } = sanitiseIssueBody(r.lines.join("\n"));
+    const { text, html, card, screenshots } = sanitiseIssueBody(r.lines.join("\n"));
     const title = r.title || "Untitled issue";
-    const issue: Issue = { id: uniqueId(slugify(title), used), title, text, screenshots };
+    const issue: Issue = { id: uniqueId(slugify(title), used), title, text, html, screenshots };
     if (card) issue.card = card;
     return issue;
   });

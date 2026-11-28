@@ -1,16 +1,45 @@
 import { ParseError } from "@/lib/parser";
 import { saveDocument } from "@/lib/storage";
-import { ValidationError, validatePublishBody } from "@/lib/validation";
+import { MAX_MARKDOWN_BYTES, ValidationError, validatePublishBody } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
-/** Hard cap on the raw request body (markdown is capped at 512 KB inside it). */
-const MAX_BODY_BYTES = 1024 * 1024;
+/**
+ * Hard cap on the raw request body. The markdown limit (512 KiB, checked in
+ * validation) applies to the decoded string, but JSON escaping can inflate it:
+ * a control character such as U+0001 is 1 byte in UTF-8 and 6 bytes (`\u0001`)
+ * on the wire. So the cap is 6 x the markdown limit plus 64 KiB for the other
+ * fields (slug, title, board, braces).
+ */
+const MAX_BODY_BYTES = 6 * MAX_MARKDOWN_BYTES + 64 * 1024;
 
 function baseUrl(req: Request): string {
   const configured = process.env.APP_BASE_URL?.trim();
   if (configured) return configured.replace(/\/+$/, "");
   return new URL(req.url).origin;
+}
+
+/**
+ * Read the request body as UTF-8 text, counting bytes as they arrive. Returns
+ * null (and cancels the stream) as soon as more than `max` bytes were seen, so
+ * a chunked upload without content-length is never buffered past the cap.
+ */
+async function readBodyCapped(req: Request, max: number): Promise<string | null> {
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 export async function POST(req: Request): Promise<Response> {
@@ -19,13 +48,13 @@ export async function POST(req: Request): Promise<Response> {
     return Response.json({ error: "request body too large" }, { status: 413 });
   }
 
-  let raw: string;
+  let raw: string | null;
   try {
-    raw = await req.text();
+    raw = await readBodyCapped(req, MAX_BODY_BYTES);
   } catch {
     return Response.json({ error: "could not read request body" }, { status: 400 });
   }
-  if (Buffer.byteLength(raw, "utf8") > MAX_BODY_BYTES) {
+  if (raw === null) {
     return Response.json({ error: "request body too large" }, { status: 413 });
   }
 
