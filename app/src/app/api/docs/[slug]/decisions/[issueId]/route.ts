@@ -1,5 +1,5 @@
 import { isValidIssueId, validateDecisionBody } from "@/lib/decisions";
-import { readJsonBody } from "@/lib/http";
+import { guardStateChange, readJsonBody } from "@/lib/http";
 import { putDecision, readDecisions, readDocument } from "@/lib/storage";
 import { ValidationError, isValidSlug } from "@/lib/validation";
 
@@ -12,6 +12,8 @@ export async function PUT(
   req: Request,
   ctx: { params: Promise<{ slug: string; issueId: string }> },
 ): Promise<Response> {
+  const rejected = guardStateChange(req);
+  if (rejected) return rejected;
   const { slug, issueId } = await ctx.params;
   if (!isValidSlug(slug)) return Response.json({ error: "invalid slug" }, { status: 400 });
   if (!isValidIssueId(issueId)) return Response.json({ error: "invalid issue id" }, { status: 400 });

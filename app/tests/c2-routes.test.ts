@@ -54,7 +54,10 @@ function put(slug: string, issueId: string, body: unknown, raw = false): Promise
   );
 }
 const confirm = (slug: string) =>
-  confirmPOST(new Request(url(`/api/docs/${slug}/confirm`), { method: "POST" }), { params: Promise.resolve({ slug }) });
+  confirmPOST(
+    new Request(url(`/api/docs/${slug}/confirm`), { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }),
+    { params: Promise.resolve({ slug }) },
+  );
 const list = (query = "") => listGET(new Request(url(`/api/docs${query}`)));
 const plans = (query = "") => plansGET(new Request(url(`/api/plans${query}`)));
 const getDoc = (slug: string) => docGET(new Request(url(`/api/docs/${slug}`)), { params: Promise.resolve({ slug }) });
@@ -444,7 +447,11 @@ describe("GET /api/docs filters (route level)", () => {
 describe("end to end through publish", () => {
   it("publish -> decide -> confirm -> list", async () => {
     const pub = await publishPOST(
-      new Request(url("/api/publish"), { method: "POST", body: JSON.stringify({ slug: "e2e", markdown: MD }) }),
+      new Request(url("/api/publish"), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ slug: "e2e", markdown: MD }),
+      }),
     );
     expect(pub.status).toBe(201);
     expect((await put("e2e", "alpha", { category: "urgent" })).status).toBe(200);

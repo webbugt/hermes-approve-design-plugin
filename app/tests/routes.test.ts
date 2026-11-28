@@ -163,6 +163,7 @@ describe("POST /api/publish", () => {
     });
     const req = new Request("http://127.0.0.1:3100/api/publish", {
       method: "POST",
+      headers: { "content-type": "application/json" },
       body: stream,
       duplex: "half",
     } as RequestInit);

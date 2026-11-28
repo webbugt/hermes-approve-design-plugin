@@ -1,3 +1,4 @@
+import { guardStateChange } from "@/lib/http";
 import { createPlan } from "@/lib/storage";
 import { ValidationError, isValidSlug } from "@/lib/validation";
 import { sendPlanWebhook } from "@/lib/webhook";
@@ -14,9 +15,11 @@ export const dynamic = "force-dynamic";
  * Nothing decided yet -> 409 and no plan file.
  */
 export async function POST(
-  _req: Request,
+  req: Request,
   ctx: { params: Promise<{ slug: string }> },
 ): Promise<Response> {
+  const rejected = guardStateChange(req);
+  if (rejected) return rejected;
   const { slug } = await ctx.params;
   if (!isValidSlug(slug)) return Response.json({ error: "invalid slug" }, { status: 400 });
 

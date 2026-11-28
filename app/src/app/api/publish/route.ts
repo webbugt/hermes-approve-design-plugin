@@ -1,4 +1,4 @@
-import { readBodyCapped } from "@/lib/http";
+import { guardStateChange, readBodyCapped } from "@/lib/http";
 import { ParseError } from "@/lib/parser";
 import { BudgetError, BusyError, parseDocumentBounded } from "@/lib/sanitise-runner";
 import { saveDocument } from "@/lib/storage";
@@ -22,6 +22,9 @@ function baseUrl(req: Request): string {
 }
 
 export async function POST(req: Request): Promise<Response> {
+  const rejected = guardStateChange(req);
+  if (rejected) return rejected;
+
   const declared = Number(req.headers.get("content-length") ?? "0");
   if (declared > MAX_BODY_BYTES) {
     return Response.json({ error: "request body too large" }, { status: 413 });

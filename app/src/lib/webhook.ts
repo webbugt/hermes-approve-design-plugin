@@ -83,8 +83,9 @@ export async function sendPlanWebhook(plan: Plan, opts: SendOptions = {}): Promi
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     return { result: "skipped", reason: "HERMES_APPLY_WEBHOOK_URL must be http(s)" };
   }
-  const secret = env.HERMES_APPLY_WEBHOOK_SECRET?.trim();
-  if (!secret) {
+  // Sign with the secret exactly as configured; only empty or whitespace-only counts as unset.
+  const secret = env.HERMES_APPLY_WEBHOOK_SECRET;
+  if (secret === undefined || secret.trim() === "") {
     return { result: "skipped", reason: "HERMES_APPLY_WEBHOOK_SECRET is not set; refusing to send an unsigned webhook" };
   }
 

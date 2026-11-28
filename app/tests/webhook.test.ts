@@ -95,6 +95,26 @@ describe("sendPlanWebhook", () => {
     expect(f).not.toHaveBeenCalled();
   });
 
+  it("signs with the secret exactly as configured (no trimming)", async () => {
+    for (const secret of ["  padded secret\n", "trailing ", "\tleading"]) {
+      let seen: RequestInit | undefined;
+      const f = vi.fn(async (_u: URL | string, init: RequestInit) => {
+        seen = init;
+        return new Response("ok", { status: 200 });
+      });
+      const out = await sendPlanWebhook(plan, {
+        env: { HERMES_APPLY_WEBHOOK_URL: env.HERMES_APPLY_WEBHOOK_URL, HERMES_APPLY_WEBHOOK_SECRET: secret },
+        fetchImpl: f as unknown as typeof fetch,
+        nowMs: 1795851426123,
+      });
+      expect(out.result).toBe("sent");
+      const sig = (seen!.headers as Record<string, string>)["x-webhook-signature-v2"];
+      const body = seen!.body as string;
+      expect(sig).toBe(createHmac("sha256", secret).update(`1795851426.${body}`).digest("hex"));
+      expect(sig).not.toBe(createHmac("sha256", secret.trim()).update(`1795851426.${body}`).digest("hex"));
+    }
+  });
+
   it("skips invalid or non-http URLs", async () => {
     const f = vi.fn();
     for (const url of ["not a url", "file:///etc/passwd", "ftp://x/y", "javascript:alert(1)"]) {
