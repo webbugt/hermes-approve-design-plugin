@@ -1,0 +1,11 @@
+name: design_approve
+version: 0.1.0
+description: "Publish Markdown design documents as review pages and apply the confirmed plan to Hermes kanban (hermes-approve-design-plugin, Phase 1)."
+author: webbugt
+kind: standalone
+platforms:
+  - linux
+  - macos
+provides_tools:
+  - design_publish
+  - design_apply_plan
