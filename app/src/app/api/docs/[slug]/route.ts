@@ -1,4 +1,4 @@
-import { readDocument } from "@/lib/storage";
+import { readDecisions, readDocument } from "@/lib/storage";
 import { isValidSlug } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
@@ -11,8 +11,9 @@ export async function GET(_req: Request, ctx: { params: Promise<{ slug: string }
   const doc = await readDocument(slug);
   if (!doc) return Response.json({ error: "not found" }, { status: 404 });
 
-  const { issueCount, ...meta } = doc.meta;
+  const { issueCount, issueIds, ...meta } = doc.meta;
   void issueCount;
-  // decisions are not implemented yet (later card); always empty for now.
-  return Response.json({ ...meta, markdown: doc.markdown, issues: doc.issues, decisions: {} });
+  void issueIds;
+  const decisions = await readDecisions(slug);
+  return Response.json({ ...meta, markdown: doc.markdown, issues: doc.issues, decisions });
 }

@@ -184,13 +184,13 @@ describe("GET /api/docs and /api/docs/[slug]", () => {
     await saveDocument({ slug: "old", title: "Old", board: "b", markdown: "## a\n", issues: [] });
     await new Promise((r) => setTimeout(r, 5));
     await publishPOST(post({ slug: "new-one", markdown: md }));
-    const body = await (await listGET()).json();
+    const body = await (await listGET(new Request("http://x/api/docs"))).json();
     expect(body.docs.map((d: { slug: string }) => d.slug)).toEqual(["new-one", "old"]);
     expect(body.docs[0]).toMatchObject({ title: "Front title", issues: 2, versionCount: 1 });
   });
 
   it("returns an empty list when nothing is published", async () => {
-    expect(await (await listGET()).json()).toEqual({ docs: [] });
+    expect(await (await listGET(new Request("http://x/api/docs"))).json()).toEqual({ docs: [] });
   });
 
   it("returns a document with parsed issues", async () => {
@@ -257,7 +257,7 @@ describe("GET /api/docs and /api/docs/[slug]", () => {
       await publishPOST(post({ slug: "good", markdown: md }));
       await writeMeta("bad", content);
 
-      const list = await listGET();
+      const list = await listGET(new Request("http://x/api/docs"));
       expect(list.status).toBe(200);
       expect((await list.json()).docs.map((d: { slug: string }) => d.slug)).toEqual(["good"]);
 
@@ -270,7 +270,7 @@ describe("GET /api/docs and /api/docs/[slug]", () => {
     it("list never reads the markdown: a damaged .md does not change the stored issue count", async () => {
       await publishPOST(post({ slug: "fm", markdown: md }));
       await fs.writeFile(path.join(dir, "docs", "fm.md"), "---\n: [broken\n---\n## a\n");
-      const list = await listGET();
+      const list = await listGET(new Request("http://x/api/docs"));
       expect(list.status).toBe(200);
       expect((await list.json()).docs[0]).toMatchObject({ slug: "fm", issues: 2 });
     });
@@ -281,7 +281,7 @@ describe("GET /api/docs and /api/docs/[slug]", () => {
       const meta = JSON.parse(await fs.readFile(metaFile, "utf8"));
       delete meta.issueCount;
       await fs.writeFile(metaFile, JSON.stringify(meta));
-      expect((await (await listGET()).json()).docs).toEqual([]);
+      expect((await (await listGET(new Request("http://x/api/docs"))).json()).docs).toEqual([]);
       const doc = await docGET(new Request("http://x"), { params: Promise.resolve({ slug: "legacy" }) });
       expect(doc.status).toBe(404);
     });

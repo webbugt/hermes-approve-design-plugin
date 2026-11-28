@@ -147,7 +147,7 @@ describe("M1: reads never parse Markdown", () => {
     vi.mocked(sanitiseIssueBody).mockClear();
     vi.mocked(sanitiseMarkdown).mockClear();
 
-    const list = await (await listGET()).json();
+    const list = await (await listGET(new Request("http://x/api/docs"))).json();
     expect(list.docs.map((d: { slug: string; issues: number }) => [d.slug, d.issues]).sort()).toEqual([
       ["one", 2],
       ["two", 1],
@@ -166,7 +166,7 @@ describe("M1: reads never parse Markdown", () => {
     await saveDocument({ slug: "bomb", title: "Bomb", board: "b", markdown, issues: [] });
     await saveDocument({ slug: "bomb2", title: "Bomb 2", board: "b", markdown, issues: [] });
     const t0 = performance.now();
-    const list = await listGET();
+    const list = await listGET(new Request("http://x/api/docs"));
     const doc = await getDoc("bomb");
     const elapsed = performance.now() - t0;
     expect(list.status).toBe(200);

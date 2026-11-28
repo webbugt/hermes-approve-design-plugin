@@ -1,3 +1,4 @@
+import { readBodyCapped } from "@/lib/http";
 import { ParseError } from "@/lib/parser";
 import { BudgetError, BusyError, parseDocumentBounded } from "@/lib/sanitise-runner";
 import { saveDocument } from "@/lib/storage";
@@ -18,29 +19,6 @@ function baseUrl(req: Request): string {
   const configured = process.env.APP_BASE_URL?.trim();
   if (configured) return configured.replace(/\/+$/, "");
   return new URL(req.url).origin;
-}
-
-/**
- * Read the request body as UTF-8 text, counting bytes as they arrive. Returns
- * null (and cancels the stream) as soon as more than `max` bytes were seen, so
- * a chunked upload without content-length is never buffered past the cap.
- */
-async function readBodyCapped(req: Request, max: number): Promise<string | null> {
-  if (!req.body) return "";
-  const reader = req.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > max) {
-      await reader.cancel().catch(() => undefined);
-      return null;
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks).toString("utf8");
 }
 
 export async function POST(req: Request): Promise<Response> {

@@ -12,7 +12,15 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import {
+  assertValidIssueId,
+  parseDecisionMap,
+  type Decision,
+  type DecisionInput,
+  type DecisionMap,
+} from "./decisions";
 import type { Issue } from "./parser";
+import { buildPlan, isValidPlanId, newPlanId, parsePlan, type Plan } from "./plan";
 import { ValidationError, assertValidSlug, isValidSlug } from "./validation";
 
 export interface DocMeta {
@@ -24,6 +32,11 @@ export interface DocMeta {
   versionCount: number;
   /** Number of issues, persisted at publish so listing never parses Markdown. */
   issueCount: number;
+  /**
+   * Ids of the issues, persisted at publish so the dashboard can count decided /
+   * remaining without reading issues.json. Absent in metas written before C2.
+   */
+  issueIds?: string[];
 }
 
 export function dataDir(): string {
@@ -114,6 +127,7 @@ export function saveDocument(input: SaveInput): Promise<DocMeta> {
       updatedAt: now,
       versionCount: (typeof prev.versionCount === "number" ? prev.versionCount : 0) + 1,
       issueCount: input.issues.length,
+      issueIds: input.issues.map((i) => i.id),
     };
     await atomicWrite(issues, JSON.stringify(input.issues) + "\n");
     await atomicWrite(md, input.markdown);
@@ -143,6 +157,10 @@ function parseMeta(raw: string, expectedSlug?: string): DocMeta | null {
   const versionCount = typeof m.versionCount === "number" && Number.isFinite(m.versionCount) ? m.versionCount : 1;
   // Metas without a persisted issue count predate it (no stored issues either): unusable.
   if (typeof m.issueCount !== "number" || !Number.isInteger(m.issueCount) || m.issueCount < 0) return null;
+  const issueIds =
+    Array.isArray(m.issueIds) && m.issueIds.length === m.issueCount && m.issueIds.every((i) => typeof i === "string")
+      ? (m.issueIds as string[])
+      : undefined;
   return {
     title: m.title,
     slug: m.slug,
@@ -151,6 +169,7 @@ function parseMeta(raw: string, expectedSlug?: string): DocMeta | null {
     updatedAt: m.updatedAt,
     versionCount,
     issueCount: m.issueCount,
+    ...(issueIds ? { issueIds } : {}),
   };
 }
 
@@ -179,6 +198,15 @@ export async function readDocument(slug: string): Promise<{ meta: DocMeta; markd
   });
 }
 
+/** Stored issues only (no Markdown, no meta check). Null when missing or unusable. */
+export function readStoredIssues(slug: string): Promise<Issue[] | null> {
+  const { issues } = docPaths(slug);
+  return withLock(slug, async () => {
+    const raw = await readIfExists(issues);
+    return raw === null ? null : parseIssues(raw);
+  });
+}
+
 /** All document metas, newest update first. Unreadable entries are skipped. */
 export async function listDocuments(): Promise<DocMeta[]> {
   const dir = safePath("docs", ".");
@@ -199,4 +227,96 @@ export async function listDocuments(): Promise<DocMeta[]> {
     if (meta && name === `${meta.slug}.meta.json`) metas.push(meta);
   }
   return metas.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+// ---------------------------------------------------------------------------
+// Decisions (SPEC section 5: decisions/<slug>.json) and plans (plans/<id>.json)
+// ---------------------------------------------------------------------------
+
+function decisionsPath(slug: string): string {
+  return safePath("decisions", `${assertValidSlug(slug)}.json`);
+}
+
+/** Lock key for everything that reads or writes decisions of one slug. The colon cannot occur in a slug. */
+function decisionsLockKey(slug: string): string {
+  return `decisions:${slug}`;
+}
+
+async function readDecisionsUnlocked(slug: string): Promise<DecisionMap> {
+  const raw = await readIfExists(decisionsPath(slug));
+  return raw === null ? (Object.create(null) as DecisionMap) : parseDecisionMap(raw);
+}
+
+/** All decisions of a document; a missing or corrupt file means no decisions. */
+export function readDecisions(slug: string): Promise<DecisionMap> {
+  assertValidSlug(slug);
+  return withLock(decisionsLockKey(slug), () => readDecisionsUnlocked(slug));
+}
+
+/** Set (or overwrite) the decision for one issue. Returns the stored decision. */
+export function putDecision(slug: string, issueId: string, input: DecisionInput, now: Date = new Date()): Promise<Decision> {
+  assertValidSlug(slug);
+  assertValidIssueId(issueId);
+  return withLock(decisionsLockKey(slug), async () => {
+    const all = await readDecisionsUnlocked(slug);
+    const decision: Decision = { category: input.category, decidedAt: now.toISOString() };
+    if (input.phase !== undefined) decision.phase = input.phase;
+    if (input.note !== undefined) decision.note = input.note;
+    all[issueId] = decision;
+    await atomicWrite(decisionsPath(slug), JSON.stringify(all, null, 2) + "\n");
+    return decision;
+  });
+}
+
+function planPath(planId: string): string {
+  if (!isValidPlanId(planId)) throw new ValidationError("invalid plan id");
+  return safePath("plans", `${planId}.json`);
+}
+
+export async function writePlan(plan: Plan): Promise<void> {
+  await atomicWrite(planPath(plan.planId), JSON.stringify(plan, null, 2) + "\n");
+}
+
+export async function readPlan(planId: string): Promise<Plan | null> {
+  const raw = await readIfExists(planPath(planId));
+  return raw === null ? null : parsePlan(raw, planId);
+}
+
+/**
+ * Build and persist a plan from the current document and decisions while no
+ * decision can change (same lock as putDecision). Returns null when the
+ * document does not exist. A plan without items is returned but NOT written.
+ */
+export function createPlan(slug: string, now: Date = new Date()): Promise<Plan | null> {
+  assertValidSlug(slug);
+  return withLock(decisionsLockKey(slug), async () => {
+    const doc = await readDocument(slug);
+    if (!doc) return null;
+    const decisions = await readDecisionsUnlocked(slug);
+    const plan = buildPlan({ slug, board: doc.meta.board, issues: doc.issues, decisions, planId: newPlanId(now), now });
+    if (plan.items.length > 0) await writePlan(plan);
+    return plan;
+  });
+}
+
+/** Plans, newest first, optionally only those of one slug. Corrupt files are skipped. */
+export async function listPlans(slug?: string): Promise<Plan[]> {
+  if (slug !== undefined) assertValidSlug(slug);
+  const dir = safePath("plans", ".");
+  let names: string[];
+  try {
+    names = await fs.readdir(dir);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw e;
+  }
+  const plans: Plan[] = [];
+  for (const name of names) {
+    if (!name.endsWith(".json")) continue;
+    const id = name.slice(0, -".json".length);
+    if (!isValidPlanId(id)) continue;
+    const plan = await readPlan(id);
+    if (plan && (slug === undefined || plan.slug === slug)) plans.push(plan);
+  }
+  return plans.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.planId.localeCompare(a.planId));
 }
